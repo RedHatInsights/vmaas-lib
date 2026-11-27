@@ -60,6 +60,10 @@ type Cache struct {
 	ErratumDetails    map[string]ErratumDetail
 	SrcPkgID2PkgID    map[PkgID][]PkgID
 	String            map[int]string
+	// Source package name -> repository CPE -> affected binary package name IDs.
+	UnpatchedSourceCpe2BinaryNameIDs map[NameID]map[CpeID][]NameID
+	// Package name IDs which identify a binary RPM in at least one package record.
+	UnpatchedBinaryNameIDs map[NameID]bool
 
 	ContentSetID2CpeIDs map[ContentSetID][]CpeID
 	RepoID2CpeIDs       map[RepoID][]CpeID
