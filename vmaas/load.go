@@ -24,7 +24,8 @@ var (
 )
 
 var loadFuncs = []func(c *Cache){
-	loadPkgNames, loadUpdates, loadUpdatesIndex, loadEvrMaps, loadArchs, loadArchCompat, loadRepoDetails,
+	loadPkgNames, loadUnpatchedSourceCpe2BinaryNameIDs, loadUnpatchedBinaryNameIDs, loadUpdates, loadUpdatesIndex,
+	loadEvrMaps, loadArchs, loadArchCompat, loadRepoDetails,
 	loadLabel2ContentSetID, loadContentSetID2PkgNameIDs, loadSrcPkgNameID2ContentSetIDs, loadPkgRepos, loadErrata,
 	loadPkgErratum, loadErratumRepoIDs, loadCves, loadPkgErratumModule, loadModule2IDs, loadModuleRequires,
 	loadDBChanges, loadString, loadOSReleaseDetails,
@@ -382,6 +383,49 @@ func loadPkgDetails(c *Cache) {
 	c.PackageDetails = id2pkdDetail
 	c.Nevra2PkgID = nevra2id
 	c.SrcPkgID2PkgID = srcPkgID2PkgID
+}
+
+func loadUnpatchedSourceCpe2BinaryNameIDs(c *Cache) {
+	defer utils.TimeTrack(time.Now(), "UnpatchedSourceCpe2BinaryNameIDs")
+
+	if c.DumpSchemaVersion < 7 {
+		c.UnpatchedSourceCpe2BinaryNameIDs = map[NameID]map[CpeID][]NameID{}
+		return
+	}
+
+	rows := getAllRows("src_pkg_name_cpe_rpm_name", "src_pkg_name_id,cpe_id,rpm_name_id")
+	nameIDs := make(map[NameID]map[CpeID][]NameID)
+	for rows.Next() {
+		var sourceNameID NameID
+		var cpeID CpeID
+		var rpmNameID NameID
+		if err := rows.Scan(&sourceNameID, &cpeID, &rpmNameID); err != nil {
+			panic(err)
+		}
+		if nameIDs[sourceNameID] == nil {
+			nameIDs[sourceNameID] = map[CpeID][]NameID{}
+		}
+		nameIDs[sourceNameID][cpeID] = append(nameIDs[sourceNameID][cpeID], rpmNameID)
+	}
+	c.UnpatchedSourceCpe2BinaryNameIDs = nameIDs
+}
+
+func loadUnpatchedBinaryNameIDs(c *Cache) {
+	defer utils.TimeTrack(time.Now(), "UnpatchedBinaryNameIDs")
+
+	nameIDs := make(map[NameID]bool)
+	rows, err := sqlDB.Query("SELECT name_id FROM package_detail WHERE source_package_id IS NOT NULL")
+	if err != nil {
+		panic(err)
+	}
+	for rows.Next() {
+		var nameID NameID
+		if err := rows.Scan(&nameID); err != nil {
+			panic(err)
+		}
+		nameIDs[nameID] = true
+	}
+	c.UnpatchedBinaryNameIDs = nameIDs
 }
 
 func loadRepoDetails(c *Cache) { //nolint: funlen
