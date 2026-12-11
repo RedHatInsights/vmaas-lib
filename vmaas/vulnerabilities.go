@@ -63,7 +63,7 @@ func (r *Request) vulnerabilitiesExtended(c *Cache, opts *options) (*Vulnerabili
 	return &vuln, nil
 }
 
-func evaluate(c *Cache, opts *options, request *Request) (*VulnerabilitiesCvesDetails, error) {
+func evaluate(c *Cache, opts *options, request *Request) (*VulnerabilitiesCvesDetails, error) { //nolint:funlen
 	cves := VulnerabilitiesCvesDetails{
 		Cves:          make(map[string]VulnerabilityDetail),
 		ManualCves:    make(map[string]VulnerabilityDetail),
@@ -101,7 +101,16 @@ func evaluate(c *Cache, opts *options, request *Request) (*VulnerabilitiesCvesDe
 	}
 	seenPkgErratum := map[packageErratum]bool{}
 	tmpManualCves := map[string]VulnerabilityDetail{}
-	for pkg, upDetail := range updates.UpdateList {
+	// iterate packages in a stable order: Affected is deduplicated by (name, cpe, module)
+	// (AffectedKeys in updateCves), so the arch that "wins" for a multilib package must
+	// not depend on Go's randomized map iteration order.
+	pkgs := make([]string, 0, len(updates.UpdateList))
+	for pkg := range updates.UpdateList {
+		pkgs = append(pkgs, pkg)
+	}
+	sort.Strings(pkgs)
+	for _, pkg := range pkgs {
+		upDetail := updates.UpdateList[pkg]
 		for _, update := range upDetail.AvailableUpdates {
 			pe := packageErratum{pkg, update.Erratum, update.manuallyFixable}
 			if seenPkgErratum[pe] {
@@ -114,9 +123,9 @@ func evaluate(c *Cache, opts *options, request *Request) (*VulnerabilitiesCvesDe
 					continue
 				}
 				if update.manuallyFixable {
-					updateCves(tmpManualCves, cve, pkgDetail, []string{update.Erratum}, "", nil, "")
+					updateCves(tmpManualCves, cve, pkgDetail, []string{update.Erratum}, "", nil, "", false)
 				} else {
-					updateCves(cves.Cves, cve, pkgDetail, []string{update.Erratum}, "", nil, update.EVRA)
+					updateCves(cves.Cves, cve, pkgDetail, []string{update.Erratum}, "", nil, update.EVRA, false)
 				}
 			}
 		}
@@ -146,9 +155,9 @@ func evaluateUnpatchedCves(c *Cache, products []ProductsPackage, cves *Vulnerabi
 			for _, cve := range getCveStrings(c, csafCves.Unfixed) {
 				cpe := c.CpeID2Label[product.CpeID]
 				if module.Module != "" {
-					updateCves(cves.UnpatchedCves, cve.String, pp.Package, nil, cpe, &module, "")
+					updateCves(cves.UnpatchedCves, cve.String, pp.Package, nil, cpe, &module, "", true)
 				} else {
-					updateCves(cves.UnpatchedCves, cve.String, pp.Package, nil, cpe, nil, "")
+					updateCves(cves.UnpatchedCves, cve.String, pp.Package, nil, cpe, nil, "", true)
 				}
 			}
 		}
@@ -215,9 +224,9 @@ func updateManualCvesFromProducts(c *Cache, pkg Package, productID CSAFProductID
 					CSAFProductID: productID,
 				}]
 				if module.Module != "" {
-					updateCves(cves.ManualCves, cve.String, pkg, []string{erratum}, cpe, &module, "")
+					updateCves(cves.ManualCves, cve.String, pkg, []string{erratum}, cpe, &module, "", false)
 				} else {
-					updateCves(cves.ManualCves, cve.String, pkg, []string{erratum}, cpe, nil, "")
+					updateCves(cves.ManualCves, cve.String, pkg, []string{erratum}, cpe, nil, "", false)
 				}
 			}
 		}
@@ -267,21 +276,43 @@ func evaluateManualCves(c *Cache, products []ProductsPackage, cves *Vulnerabilit
 ) {
 	allAlreadyFixed := make(map[string]map[string]bool) // map[package]map[cve]bool
 	for _, pp := range products {
-		seenProducts := make(map[CSAFProductID]bool, len(pp.ProductsFixed))
+		nFixed := len(pp.ProductsFixed) + len(pp.ProductsFixedNewerRelease)
+		seenProducts := make(map[CSAFProductID]bool, nFixed)
 		// already fixed pkg-cve per product to include product information into VulnerabilitiesExtended
 		alreadyFixed := make(map[string]map[string]bool) // map[package]map[cve]bool
-		for _, product := range pp.ProductsFixed {
+
+		// sort by fix version so order-sensitive `alreadyFixed` is deterministic (map order isn't)
+		fixedProducts := make([]CSAFProductID, 0, nFixed)
+		fixedProducts = append(fixedProducts, pp.ProductsFixed...)
+		fixedProducts = append(fixedProducts, pp.ProductsFixedNewerRelease...)
+		sortProductsByFixVersion(c, fixedProducts)
+		for _, product := range fixedProducts {
 			updateManualCvesFromProducts(c, pp.Package, product, seenProducts, alreadyFixed, cves, opts)
 		}
-		for _, product := range pp.ProductsFixedNewerRelease {
-			updateManualCvesFromProducts(c, pp.Package, product, seenProducts, alreadyFixed, cves, opts)
-		}
+
 		for k, v := range alreadyFixed {
 			allAlreadyFixed[k] = v
 		}
 	}
 
 	updateManualCvesFromRepositories(cves, newerReleaseReposCves, allAlreadyFixed)
+}
+
+// sorts products ascending by fix version, product ID as tie-breaker.
+func sortProductsByFixVersion(c *Cache, productIDs []CSAFProductID) {
+	nevras := make(map[CSAFProductID]utils.Nevra, len(productIDs))
+	for _, id := range productIDs {
+		product := c.CSAFProductID2Product[id]
+		nevras[id] = pkgID2Nevra(c, product.PackageID)
+	}
+	sort.SliceStable(productIDs, func(i, j int) bool {
+		ni := nevras[productIDs[i]]
+		nj := nevras[productIDs[j]]
+		if cmp := ni.EVRCmp(&nj); cmp != 0 {
+			return cmp < 0
+		}
+		return productIDs[i] < productIDs[j]
+	})
 }
 
 // process repos into CPEs and ContentSets needed for vulnerability evaluation
@@ -483,16 +514,30 @@ func buildAffectedPackage(pkg Package, cpe CpeLabel, module *ModuleStream, fixed
 	return affectedPackage
 }
 
+// affectedKey builds the Affected dedup key: by name only (fixed/manual, perContext=false)
+// or by name+cpe+module (unpatched, perContext=true).
+func affectedKey(pkg Package, cpe CpeLabel, module *ModuleStream, perContext bool) string {
+	if !perContext {
+		return pkg.Name
+	}
+	var mod string
+	if module != nil {
+		mod = module.Module + "\x00" + module.Stream
+	}
+	return pkg.Name + "\x00" + string(cpe) + "\x00" + mod
+}
+
 func updateCves(cves map[string]VulnerabilityDetail, cve string, pkg Package, errata []string, cpe CpeLabel,
-	module *ModuleStream, fixedEVRA string,
+	module *ModuleStream, fixedEVRA string, perContext bool,
 ) {
+	key := affectedKey(pkg, cpe, module, perContext)
 	if _, has := cves[cve]; !has {
 		cveDetail := VulnerabilityDetail{
-			CVE:           cve,
-			Packages:      map[string]bool{pkg.String: true},
-			Errata:        map[string]bool{},
-			Affected:      []AffectedPackage{buildAffectedPackage(pkg, cpe, module, fixedEVRA)},
-			AffectedNames: map[string]bool{pkg.Name: true},
+			CVE:          cve,
+			Packages:     map[string]bool{pkg.String: true},
+			Errata:       map[string]bool{},
+			Affected:     []AffectedPackage{buildAffectedPackage(pkg, cpe, module, fixedEVRA)},
+			AffectedKeys: map[string]bool{key: true},
 		}
 		for _, erratum := range errata {
 			cveDetail.Errata[erratum] = true
@@ -506,9 +551,9 @@ func updateCves(cves map[string]VulnerabilityDetail, cve string, pkg Package, er
 	for _, erratum := range errata {
 		vulnDetail.Errata[erratum] = true
 	}
-	if !vulnDetail.AffectedNames[pkg.Name] {
+	if !vulnDetail.AffectedKeys[key] {
 		vulnDetail.Affected = append(vulnDetail.Affected, buildAffectedPackage(pkg, cpe, module, fixedEVRA))
-		vulnDetail.AffectedNames[pkg.Name] = true
+		vulnDetail.AffectedKeys[key] = true
 	}
 	cves[cve] = vulnDetail
 }
