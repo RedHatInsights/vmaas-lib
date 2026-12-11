@@ -253,11 +253,11 @@ type Updates struct {
 type Vulnerability string
 
 type VulnerabilityDetail struct {
-	CVE           string `json:"cve"`
-	Packages      map[string]bool
-	Errata        map[string]bool
-	Affected      []AffectedPackage `json:"affected,omitempty"`
-	AffectedNames map[string]bool   `json:"-"`
+	CVE          string `json:"cve"`
+	Packages     map[string]bool
+	Errata       map[string]bool
+	Affected     []AffectedPackage `json:"affected,omitempty"`
+	AffectedKeys map[string]bool   `json:"-"`
 }
 
 // marshal VulnerabilityDetail Packages and Errata as json arrays for backward compatibility
